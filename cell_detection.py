@@ -34,6 +34,7 @@ from skimage.morphology import (
     binary_closing,
     binary_opening,
     binary_dilation,
+    binary_erosion,
     disk,
     h_maxima,
     remove_small_holes,
@@ -596,7 +597,7 @@ def seeds_last_frame(
     p=1.5,
     q=25.0,
     closing_radius=5,
-    min_object_size=50,
+    min_object_size=100,
     min_main_size=1000,
     max_distance=50,
 ):
@@ -625,17 +626,17 @@ def seeds_last_frame(
         q=q
     )
 
-    # Close small gaps
-    b_last = binary_closing(
-        b_last,
-        footprint=disk(closing_radius)
-    )
-
     # Remove tiny detections
     b_last = remove_small_objects(
         b_last,
         min_size=min_object_size
     )
+
+    # Close small gaps
+    b_last = binary_dilation(b_last, footprint=disk(closing_radius))
+    b_last = binary_erosion(b_last, footprint=disk(closing_radius-2))
+
+    
 
     # Group nearby disconnected pieces into cells
     last_cells = group_cell_components_iterative(
@@ -679,22 +680,25 @@ del dirs, files, root, d, full_path, matching_dirs, run_pattern
 
 #%%
 
-path_1 = run_paths[2]
+# path_1 = run_paths[8]
+path_1 = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00002"
 
 image_path_488 = os.path.join(path_1,"Pat01_488nm.tif")
 image = np.array(load_movie(image_path_488)[0])
 #make max projection
 max_image = np.max(image, axis=0)
 #threshold it
-b_max = phansalkar_threshold(max_image, radius=50, k=0.01, p=1.5, q=20.0)
+b_max = phansalkar_threshold(max_image, radius=100, k=0.01, p=1.5, q=20.0)
 #close it with a kernel fo 5
-b_closed = binary_closing(b_max, footprint=disk(5))
+# b_closed = binary_closing(b_max, footprint=disk(5))
+b_closed = binary_dilation(b_max, footprint=disk(5))
+b_closed = binary_erosion(b_closed, footprint=disk(3))
 #remove small objects
 b_closed = remove_small_objects_per_frame(b_closed, min_size=100)
 #group closeby cells
 max_cells = group_cell_components_iterative(b_closed, min_main_size=1000, max_distance=50)
 #extracts cell seeds from last frame
-last_cells, markers = seeds_last_frame(image, radius=35, k=0.01, p=1.5, q=25.0, closing_radius=5, min_object_size=100, min_main_size=500, max_distance=50)
+last_cells, markers = seeds_last_frame(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=100, min_main_size=500, max_distance=50)
 
 # move seeds to withing a cells in the amx projection
 
@@ -757,15 +761,15 @@ plt.show()
 from skimage.segmentation import expand_labels
 
 cell_territories = expand_labels(max_cells_split, distance=5)
-b = phansalkar_threshold(image, radius=40, k=0.01, p=1.5, q=20.0)
+b = phansalkar_threshold(image, radius=100, k=0.01, p=1.5, q=20.0)
 connected = np.zeros_like(b, dtype=int)
 b = remove_small_objects_per_frame(b, min_size=100)
 b_closed = np.zeros_like(b, dtype=bool)
 for i in range(b.shape[0]):
-    b_closed[i] = binary_closing(
-        b[i],
-        footprint=disk(5)
-    )
+    b_closed[i] = binary_dilation(b[i], footprint=disk(5))
+    b_closed[i] = binary_erosion(b_closed[i], footprint=disk(3))
+
+    
 
 connected = np.zeros_like(b, dtype=int)
 for i in tqdm(range(b_closed.shape[0])):
@@ -778,92 +782,64 @@ for i in tqdm(range(b_closed.shape[0])):
 #%%
 cell_territories = expand_labels(max_cells_split, distance=5)
 frame_cells = np.where(b, cell_territories[None, :, :], 0)
-plt.imshow(frame_cells[350])
+plt.imshow(frame_cells[20])
+plt.axis(False)
 #%%
 import numpy as np
 import matplotlib.pyplot as plt
-
+from skimage.measure import regionprops
 from skimage.segmentation import find_boundaries
 
 
 def make_segmentation_summary(image, max_cells, frame_cells, dot_spacing=4):
-    """
-    Create an RGB summary stack with:
-    - original image
-    - solid max-projection cell outlines
-    - dotted per-frame cell outlines
+    """RGB stack: raw image + solid max-cell outlines + dotted frame outlines."""
 
-    Parameters
-    ----------
-    image : np.ndarray
-        Image stack (T, Y, X).
-
-    max_cells : np.ndarray
-        Labeled max-projection segmentation (Y, X).
-
-    frame_cells : np.ndarray
-        Labeled per-frame segmentation (T, Y, X).
-
-    dot_spacing : int
-        Controls spacing of the dotted per-frame outline.
-
-    Returns
-    -------
-    summary : np.ndarray
-        RGB uint8 stack (T, Y, X, 3).
-    """
-
-    # Normalize movie globally
     img = image.astype(float)
-    img = (img - img.min()) / (img.max() - img.min())
-    img = (img * 255).astype(np.uint8)
-
-    summary = np.stack([img, img, img], axis=-1)
+    img = (img - img.min()) / (img.max() - img.min() + 1e-8)
+    summary = np.repeat((img[..., None] * 255).astype(np.uint8), 3, axis=-1)
 
     cmap = plt.get_cmap("tab20")
     max_id = max_cells.max()
 
-    # ---------------------------------------------------------
-    # Solid max-projection outlines
-    # ---------------------------------------------------------
+    # Calculate max-projection boundaries ONCE
+    max_boundaries = []
 
-    max_boundaries = {}
+    for rp in regionprops(max_cells):
+        y0, x0, y1, x1 = rp.bbox
+        crop = max_cells[y0:y1, x0:x1] == rp.label
+        boundary = find_boundaries(crop, mode="outer")
+        y, x = np.nonzero(boundary)
+        y += y0
+        x += x0
 
-    for cell_id in range(1, max_id + 1):
-        mask = max_cells == cell_id
-        boundary = find_boundaries(mask, mode="outer")
-        color = (np.array(cmap((cell_id - 1) % 20)[:3]) * 255).astype(np.uint8)
+        color = (np.array(cmap((rp.label - 1) % 20)[:3]) * 255).astype(np.uint8)
+        max_boundaries.append((y, x, color))
 
-        max_boundaries[cell_id] = (boundary, color)
+    # Per-frame boundaries
+    for t in range(frame_cells.shape[0]):
 
-    # ---------------------------------------------------------
-    # Add outlines per frame
-    # ---------------------------------------------------------
+        # Solid max-projection outlines
+        for y, x, color in max_boundaries:
+            summary[t, y, x] = color
 
-    for t in range(image.shape[0]):
-
-        # Solid max-projection outline
-        for cell_id, (boundary, color) in max_boundaries.items():
-            summary[t][boundary] = color
-
-        # Dotted per-frame outline
-        for cell_id in np.unique(frame_cells[t]):
-            if cell_id == 0:
-                continue
-
-            mask = frame_cells[t] == cell_id
-            boundary = find_boundaries(mask, mode="outer")
+        # Dotted per-frame outlines
+        for rp in regionprops(frame_cells[t]):
+            y0, x0, y1, x1 = rp.bbox
+            crop = frame_cells[t, y0:y1, x0:x1] == rp.label
+            boundary = find_boundaries(crop, mode="outer")
 
             y, x = np.nonzero(boundary)
+            y += y0
+            x += x0
 
-            # Make boundary dotted
             keep = ((x + y) % dot_spacing) == 0
             y, x = y[keep], x[keep]
 
-            color = (np.array(cmap((cell_id - 1) % 20)[:3]) * 255).astype(np.uint8)
+            color = (np.array(cmap((rp.label - 1) % 20)[:3]) * 255).astype(np.uint8)
             summary[t, y, x] = color
 
     return summary
+
 summary = make_segmentation_summary(image, max_cells_split, frame_cells, dot_spacing = 3)
 import tifffile
 tifffile.imwrite(
@@ -910,8 +886,14 @@ def labels_to_cell_dataframe(label_stack, contour_mode="outer"):
         for rp in regionprops(lab):
             y, x = rp.centroid
             y0, x0, y1, x1 = rp.bbox
-            perimeter = find_boundaries(lab == rp.label, mode=contour_mode)
+
+            # Only calculate boundary inside this cell's bbox
+            crop = lab[y0:y1, x0:x1] == rp.label
+            perimeter = find_boundaries(crop, mode=contour_mode)
+
             coords = np.column_stack(np.nonzero(perimeter))
+            coords[:, 0] += y0
+            coords[:, 1] += x0
 
             rows.append({
                 "frame": frame,
@@ -935,7 +917,12 @@ os.makedirs(output_folder, exist_ok=True)
 
 out = os.path.join(output_folder, "linked_rois.hdf")
 linked_df.to_hdf(out, key="df", mode="w", complevel=9, complib="blosc")
-np.save(os.path.join(output_folder, "rois.npy"), frame_cells)
+frame_cells_save = frame_cells.astype(np.uint8)
+np.save(os.path.join(output_folder, "rois.npy"), frame_cells_save)
+np.savez_compressed(
+    os.path.join(output_folder, "rois.npz"),
+    rois=frame_cells.astype(np.uint8)
+)
 #%%
 reload = pd.read_hdf(out)
 cont = reload.iloc[-7, 5]
@@ -943,3 +930,9 @@ print(cont.shape)
 plt.imshow(image[-1])
 plt.scatter(cont[:,1], cont[:,0], s = 0.5)
 plt.axis(False)
+
+#%%
+data = np.load(os.path.join(output_folder, "rois.npz"))
+frame_cells_reloaded = data["rois"]
+
+print(np.array_equal(frame_cells_reloaded, frame_cells))
