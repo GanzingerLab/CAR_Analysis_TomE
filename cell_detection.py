@@ -665,6 +665,49 @@ def seeds_last_frame(
         markers[y, x] = cell.label
 
     return last_cells, markers
+def find_ROIs_max(image,
+    radius=100,
+    k=0.01,
+    p=1.5,
+    q=20.0,
+    closing_radius=5,
+    min_object_size=100,
+    min_main_size=500,
+    max_distance=50,):
+    #make max projection
+    max_image = np.max(image, axis=0)
+    #threshold it
+    b_max = phansalkar_threshold(max_image, radius=radius, k=k, p=p, q=q)
+    #close it with a kernel of 5 for dilation and only 3 for erosion
+    b_closed = binary_dilation(b_max, footprint=disk(closing_radius))
+    b_closed = binary_erosion(b_closed, footprint=disk(closing_radius-2))
+    #remove small objects
+    b_closed = remove_small_objects_per_frame(b_closed, min_size=100)
+    #group closeby cells
+    max_cells = group_cell_components_iterative(b_closed, min_main_size=min_main_size, max_distance=max_distance)
+    #extracts cell seeds from last frame
+    last_cells, markers = seeds_last_frame(max_cells, radius=radius, k=k, p=p, q=q, closing_radius=closing_radius, min_object_size=min_object_size, min_main_size=min_main_size, max_distance=max_distance)
+
+    # If seed is outside the max-projection mask, move it to the nearest valid foreground pixel
+    _, nearest = distance_transform_edt(~max_cells,return_indices=True)
+    markers_in_max = np.zeros_like(markers, dtype=int)
+
+    for cell_id in np.unique(markers):
+        if cell_id == 0:
+            continue
+        y, x = np.argwhere(markers == cell_id)[0]
+        
+        if not b_closed[y, x]:
+            y = nearest[0, y, x]
+            x = nearest[1, y, x]
+
+        markers_in_max[y, x] = cell_id
+
+    # Watershed
+    distance = distance_transform_edt(max_cells)
+    max_cells_split = watershed(-distance,markers=markers_in_max, mask=max_cells)
+
+    return max_cells_split
 
 #%%
 path = r"D:\Data\Tom e\output" #set folder to scan for data (Run folders)
@@ -679,9 +722,12 @@ for root, dirs, files in os.walk(path):
 del dirs, files, root, d, full_path, matching_dirs, run_pattern
 
 #%%
+path_1 = run_paths[2]
+print(path_1)
 
-# path_1 = run_paths[8]
-path_1 = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00002"
+#%%
+path_1 = run_paths[2]
+# path_1 = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00002"
 
 image_path_488 = os.path.join(path_1,"Pat01_488nm.tif")
 image = np.array(load_movie(image_path_488)[0])
@@ -702,7 +748,7 @@ last_cells, markers = seeds_last_frame(image, radius=100, k=0.01, p=1.5, q=20.0,
 
 # move seeds to withing a cells in the amx projection
 
-_, nearest = distance_transform_edt(~b_closed,return_indices=True)
+_, nearest = distance_transform_edt(~max_cells,return_indices=True)
 
 markers_in_max = np.zeros_like(markers, dtype=int)
 
@@ -722,9 +768,9 @@ for cell_id in np.unique(markers):
 
 # Watershed
 
-distance = distance_transform_edt(b_closed)
+distance = distance_transform_edt(max_cells)
 
-max_cells_split = watershed(-distance,markers=markers_in_max, mask=b_closed)
+max_cells_split = watershed(-distance,markers=markers_in_max, mask=max_cells)
 
 
 #show
