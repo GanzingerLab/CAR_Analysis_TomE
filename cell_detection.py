@@ -43,6 +43,7 @@ from skimage.morphology import (
 from skimage.segmentation import watershed, find_boundaries
 from tifffile import imwrite, imread
 from tqdm import tqdm 
+from skimage.segmentation import expand_labels
 
 #%%
 def phansalkar_threshold(image_stack, radius=15, k=0.25, p=2.0, q=10.0):
@@ -804,32 +805,167 @@ for ax in axes:
 plt.tight_layout()
 plt.show()
 #%%
-from skimage.segmentation import expand_labels
 
-cell_territories = expand_labels(max_cells_split, distance=5)
+# def assign_groups_to_territories(grouped, cell_territories):
+#     assigned = np.zeros_like(grouped, dtype=int)
+
+#     for group_id in np.unique(grouped):
+#         if group_id == 0:
+#             continue
+
+#         group_mask = grouped == group_id
+#         components = label(group_mask)
+
+#         ids, sizes = np.unique(components[components > 0], return_counts=True)
+#         main_body = components == ids[np.argmax(sizes)]
+
+#         overlap = cell_territories[main_body]
+#         overlap = overlap[overlap > 0]
+
+#         if overlap.size:
+#             cell_id = np.bincount(overlap).argmax()
+#             assigned[group_mask] = cell_id
+
+#     return assigned
+
+def assign_groups_to_territories(connected, cell_territories):
+    valid = (connected > 0) & (cell_territories > 0)
+
+    group_ids = connected[valid]
+    territory_ids = cell_territories[valid]
+
+    lut = np.zeros(connected.max() + 1, dtype=int)
+
+    for group_id in np.unique(group_ids):
+        territories = territory_ids[group_ids == group_id]
+        lut[group_id] = np.bincount(territories).argmax()
+
+    return lut[connected]
+
 b = phansalkar_threshold(image, radius=100, k=0.01, p=1.5, q=20.0)
-connected = np.zeros_like(b, dtype=int)
 b = remove_small_objects_per_frame(b, min_size=100)
+
 b_closed = np.zeros_like(b, dtype=bool)
 for i in range(b.shape[0]):
     b_closed[i] = binary_dilation(b[i], footprint=disk(5))
     b_closed[i] = binary_erosion(b_closed[i], footprint=disk(3))
 
-    
-
-connected = np.zeros_like(b, dtype=int)
+cell_territories = expand_labels(max_cells_split, distance=5)
+frame_cells = np.zeros_like(b, dtype=int)
 for i in tqdm(range(b_closed.shape[0])):
-    connected[i] = group_cell_components_iterative(
+    connected = group_cell_components_iterative(
         b_closed[i],
         min_main_size=700,
         max_distance=50
     )
 
+    frame_cells[i] = assign_groups_to_territories(
+        connected,
+        cell_territories
+    )
+#%%
+def assign_groups_to_territories(components, cell_territories):
+    valid = (components > 0) & (cell_territories > 0)
+
+    component_ids = components[valid]
+    territory_ids = cell_territories[valid]
+
+    lut = np.zeros(components.max() + 1, dtype=int)
+
+    for component_id in np.unique(component_ids):
+        territories = territory_ids[component_ids == component_id]
+        lut[component_id] = np.bincount(territories).argmax()
+
+    return lut[components]
+
+
+b = phansalkar_threshold(image, radius=100, k=0.01, p=1.5, q=20.0)
+b = remove_small_objects_per_frame(b, min_size=250)
+
+b_closed = np.zeros_like(b, dtype=bool)
+for i in range(b.shape[0]):
+    b_closed[i] = binary_dilation(b[i], footprint=disk(5))
+    b_closed[i] = binary_erosion(b_closed[i], footprint=disk(3))
 #%%
 cell_territories = expand_labels(max_cells_split, distance=5)
-frame_cells = np.where(b, cell_territories[None, :, :], 0)
-plt.imshow(frame_cells[20])
-plt.axis(False)
+frame_cells = np.zeros_like(b, dtype=int)
+
+for i in tqdm(range(b_closed.shape[0])):
+    components = label(b_closed[i])
+
+
+    frame_cells[i] = assign_groups_to_territories(
+        components,
+        cell_territories
+    )
+
+#%%
+# cell_territories = expand_labels(max_cells_split, distance=5)
+# frame_cells = np.where(b, cell_territories[None, :, :], 0)
+# fix, ax = plt.subplots(1,2)
+# ax[0].imshow(max_cells_split)
+# ax[0].axis(False)
+# ax[1].imshow(cell_territories)
+# ax[1].axis(False)
+#%%
+id = 138
+fix, ax = plt.subplots(1,2)
+ax[0].imshow(assign_groups_to_territories(group_cell_components_iterative(
+        b_closed[id],
+        min_main_size=700,
+        max_distance=50
+    ), cell_territories))
+ax[0].axis(False)
+ax[1].imshow(frame_cells[id])
+ax[1].axis(False)
+#%%
+plt.imshow(cell_territories)
+#%%
+def plot_label_over_time(frame_cells, label_id, start_frame=130, end_frame=145, nrows=5, ncols=3):
+    frames = np.linspace(start_frame, end_frame, nrows*ncols, dtype=int)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(9, 12))
+
+    for ax, frame in zip(axes.ravel(), frames):
+        ax.imshow(frame_cells[frame] == label_id, cmap="gray")
+        ax.set_title(f"Frame {frame}")
+        ax.axis("off")
+
+    plt.tight_layout()
+    plt.show()
+
+plot_label_over_time(frame_cells, label_id=10)
+#%%
+import pandas as pd
+from skimage.measure import label, regionprops
+
+def spot_sizes_per_frame(frame_cells, label_id):
+    rows = []
+
+    for frame in range(frame_cells.shape[0]):
+        mask = frame_cells[frame] == label_id
+        spots = label(mask)
+
+        for spot in regionprops(spots):
+            rows.append({
+                "frame": frame,
+                "spot_id": spot.label,
+                "size": spot.area
+            })
+
+    return pd.DataFrame(rows)
+
+spot_sizes = spot_sizes_per_frame(frame_cells, label_id=5)
+# plt.figure(figsize=(10, 5))
+# plt.scatter(spot_sizes["frame"], spot_sizes["size"], s=10)
+# plt.xlabel("Frame")
+# plt.ylabel("Spot size (pixels)")
+# plt.ylim(0, 250)
+# plt.xlim(0, 150)
+# plt.show()
+plt.imshow(frame_cells[135])
+plt.imshow(cell_territories, alpha= 0.5)
+#%%
+plt.imshow(b_closed[135])
 #%%
 import numpy as np
 import matplotlib.pyplot as plt
