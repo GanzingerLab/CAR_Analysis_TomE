@@ -64,12 +64,12 @@ def phansalkar_threshold(image_stack, radius=15, k=0.25, p=2.0, q=10.0):
     else:
         raise ValueError("Input must be 2D or 3D numpy array")
 
-def remove_small_holes_per_frame(stack, min_size=100, connectivity=1):
+def remove_small_objects_per_frame(stack, min_size=100, connectivity=1):
     if stack.ndim == 2:
-        return remove_small_holes(stack, area_threshold=min_size, connectivity=connectivity)
+        return remove_small_objects(stack, min_size=min_size, connectivity=connectivity)
     cleaned = np.zeros_like(stack, dtype=bool)
     for i in range(stack.shape[0]):
-        cleaned[i] = remove_small_holes(stack[i], area_threshold=min_size, connectivity=connectivity)
+        cleaned[i] = remove_small_objects(stack[i], min_size=min_size, connectivity=connectivity)
     return cleaned
 
 def group_cell_components_iterative(
@@ -402,19 +402,35 @@ def labels_to_cell_dataframe(label_stack, contour_mode="outer"):
 path = r"D:\Data\Tom e\output" #set folder to scan for data (Run folders)
 
 run_paths = find_run_folders(path)
-path_1 = run_paths[2]
-image_path_488 = os.path.join(path_1,"Pat01_488nm.tif")
-image = np.array(load_movie(image_path_488)[0])
-max_mask = find_ROIs_max(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250, min_main_size=500, max_distance=50)
-mask = find_ROIs_per_frame(image, max_mask, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250)
+for path_1 in run_paths:
+    image_path_488 = os.path.join(path_1,"Pat01_488nm.tif")
+    image = np.array(load_movie(image_path_488)[0])
+    max_mask = find_ROIs_max(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250, min_main_size=500, max_distance=50)
+    mask = find_ROIs_per_frame(image, max_mask, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250)
+    save_imagej_rois(max_mask, path_1)
 
+    #save tracked individual frames
+    linked_df = labels_to_cell_dataframe(mask)
+    output_folder = os.path.join(path_1, "cell_detection")
+    os.makedirs(output_folder, exist_ok=True)
+
+    out = os.path.join(output_folder, "linked_rois.hdf")
+    linked_df.to_hdf(out, key="df", mode="w", complevel=9, complib="blosc")
+    frame_cells_save = mask.astype(np.uint8)
+    np.save(os.path.join(output_folder, "rois.npy"), frame_cells_save)
+    np.savez_compressed(
+        os.path.join(output_folder, "rois.npz"),
+        rois=mask.astype(np.uint8)
+    )
 #%%
-id = 134
-fix, ax = plt.subplots(1,2)
-ax[0].imshow(max_mask)
+id = 250
+fix, ax = plt.subplots(1,3)
+ax[0].imshow(image[id])
 ax[0].axis(False)
-ax[1].imshow(mask[id])
+ax[1].imshow(max_mask)
 ax[1].axis(False)
+ax[2].imshow(mask[id])
+ax[2].axis(False)
 
 #%%
 # #save video to_check
