@@ -1,50 +1,24 @@
 #%%
 import os
-from postSPIT import tirf_analysis as ta
-import pandas as pd 
-from tensorflow.keras.models import load_model
-import datetime
-import os
 import re
-import os
-import numpy as np
-import matplotlib.pyplot as plt
 
-from skimage.measure import label, regionprops
-from scipy.ndimage import binary_fill_holes, distance_transform_edt
-from skimage.morphology import binary_closing, disk
-from skimage.segmentation import watershed
 import cv2
-import matplotlib.cm as cm
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
-import trackpy as tp
+import matplotlib.pyplot as plt
 
-from matplotlib import colormaps, markers
 from picasso.io import load_movie
-from scipy.ndimage import gaussian_filter, distance_transform_edt
-from skimage import exposure
-from skimage.draw import polygon
-from skimage.feature import peak_local_max
-from skimage.filters import threshold_li, threshold_otsu
-from skimage.measure import label, regionprops
+from scipy.ndimage import distance_transform_edt
+from skimage.measure import find_contours, label, regionprops
 from skimage.morphology import (
-    binary_closing,
-    binary_opening,
     binary_dilation,
     binary_erosion,
     disk,
-    h_maxima,
     remove_small_holes,
     remove_small_objects,
 )
-from skimage.segmentation import watershed, find_boundaries
-from tifffile import imwrite, imread
-from tqdm import tqdm 
-from skimage.segmentation import expand_labels
-from skimage.measure import find_contours
+from skimage.segmentation import expand_labels, find_boundaries, watershed
+from tqdm import tqdm
 from roifile import ImagejRoi
 #%%
 def phansalkar_threshold(image_stack, radius=15, k=0.25, p=2.0, q=10.0):
@@ -89,77 +63,6 @@ def phansalkar_threshold(image_stack, radius=15, k=0.25, p=2.0, q=10.0):
         return binary_stack
     else:
         raise ValueError("Input must be 2D or 3D numpy array")
-def li_threshold(image, mode = "max"):
-    """
-        Apply Li global threshold to a 2D/3D image stack.
-    
-        Parameters
-        ----------
-        image : np.ndarray
-            Input image stack (frames, height, width) or single frame.
-        mask : np.ndarray
-            Cell mask (not currently applied in global thresholding).
-        mode : str, optional
-            Mode for threshold calculation: 'max', 'full', 'median', 'last', by default "max".
-    
-        Returns
-        -------
-        np.ndarray
-            Binary mask after thresholding and closing.
-"""
-    if mode == 'max':
-        thresh = threshold_li(np.max(image, axis = 0))
-    elif mode == 'full':
-        thresh = threshold_li(np.array(image))
-    elif mode == 'median':
-        thresh = threshold_li(np.median(image, axis = 0))
-    elif mode == 'last':
-        thresh = threshold_li(image[-1])
-    else:
-        print("mode is not valid")
-        return None
-    global_mask = binary_closing((image > thresh)) #& self._create_mask(image[0].shape, mask))
-    return global_mask
-
-def otsu_threshold(image, mode = "max"):
-    """
-        Apply Li global threshold to a 2D/3D image stack.
-    
-        Parameters
-        ----------
-        image : np.ndarray
-            Input image stack (frames, height, width) or single frame.
-        mask : np.ndarray
-            Cell mask (not currently applied in global thresholding).
-        mode : str, optional
-            Mode for threshold calculation: 'max', 'full', 'median', 'last', by default "max".
-    
-        Returns
-        -------
-        np.ndarray
-            Binary mask after thresholding and closing.
-"""
-    if mode == 'max':
-        thresh = threshold_otsu(np.max(image, axis = 0))
-    elif mode == 'full':
-        thresh = threshold_otsu(np.array(image))
-    elif mode == 'median':
-        thresh = threshold_otsu(np.median(image, axis = 0))
-    elif mode == 'last':
-        thresh = threshold_otsu(image[-1])
-    else:
-        print("mode is not valid")
-        return None
-    global_mask = binary_closing((image > thresh)) #& self._create_mask(image[0].shape, mask))
-    return global_mask
-
-def remove_small_objects_per_frame(stack, min_size=100, connectivity=1):
-    if stack.ndim == 2:
-        return remove_small_objects(stack, min_size=min_size, connectivity=connectivity)
-    cleaned = np.zeros_like(stack, dtype=bool)
-    for i in range(stack.shape[0]):
-        cleaned[i] = remove_small_objects(stack[i], min_size=min_size, connectivity=connectivity)
-    return cleaned
 
 def remove_small_holes_per_frame(stack, min_size=100, connectivity=1):
     if stack.ndim == 2:
@@ -168,354 +71,6 @@ def remove_small_holes_per_frame(stack, min_size=100, connectivity=1):
     for i in range(stack.shape[0]):
         cleaned[i] = remove_small_holes(stack[i], area_threshold=min_size, connectivity=connectivity)
     return cleaned
-
-def find_cells_Megan(image, radius= 100, k=0.05, p=2.0, q=10.0, mode_li = 'median'):
-    steps = ["Enhancing contrast", "Local thresholding", "Global thresholding", "Combining thresholds"]
-    pbar = tqdm(total=len(steps), desc="Finding cells")
-
-    # Enhance contrast
-    pbar.set_description(f'finding cells - {steps[0]}')
-    # image = exposure.equalize_adapthist(image, clip_limit=0.02)
-    if image.ndim == 3:
-        image = np.array([exposure.equalize_adapthist(f, clip_limit=0.02) for f in image])
-    else:
-        image = exposure.equalize_adapthist(image, clip_limit=0.02)
-    plt.imshow(image[198], cmap = 'gray')
-    plt.axis(False)
-    plt.show()
-    pbar.update(1)
-
-    # Local thresholding
-    pbar.set_description(f'finding cells - {steps[1]}')
-    b = phansalkar_threshold(image, k=k, radius=radius, p=p, q=q)
-    pbar.update(1)
-
-    # Global thresholding
-    pbar.set_description(f'finding cells - {steps[2]}')
-    c = li_threshold(image, mode=mode_li)
-    pbar.update(1)
-
-    # Combine thresholds and remove small objects/holes
-    pbar.set_description(f'finding cells - {steps[3]}')
-    d = binary_opening(remove_small_holes_per_frame(remove_small_objects_per_frame(c & b, min_size=2000, connectivity=0), min_size=50000, connectivity=0))
-    pbar.update(1)
-
-    pbar.close()
-    return b, c, d
-def extract_contours_per_frame(mask_sequence):
-    all_data = []
-    if mask_sequence.ndim == 2:
-        frames = [mask_sequence]
-    else:
-        frames = mask_sequence
-
-
-    for frame_index, frame_mask in enumerate(frames):
-        labeled = label(frame_mask)
-        regions = regionprops(labeled)
-
-        for region in regions:
-            y0, x0, y1, x1 = region.bbox
-            y, x = region.centroid  # row, col
-
-            perimeter = region.perimeter
-            area = region.area
-            circularity = (4.0 * np.pi * area / (perimeter ** 2)) if perimeter > 0 else np.nan
-
-            major = float(getattr(region, "major_axis_length", np.nan))
-            minor = float(getattr(region, "minor_axis_length", np.nan))
-            aspect_ratio = (major / minor) if (np.isfinite(major) and np.isfinite(minor) and minor > 0) else np.nan
-            ellipticity = (1.0 - (minor / major)) if (np.isfinite(major) and np.isfinite(minor) and major > 0) else np.nan
-
-            cell_info = {
-                "frame": frame_index,
-                "x": float(x),
-                "y": float(y),
-                "label": int(region.label),
-                "perimeter": float(perimeter),
-                "area": float(area),
-                "circularity": float(circularity),
-                "eccentricity": float(getattr(region, "eccentricity", np.nan)),
-                "major_axis_length": major,
-                "minor_axis_length": minor,
-                "aspect_ratio": float(aspect_ratio),
-                "ellipticity": float(ellipticity),
-                "contour": region.coords,
-                "bbox_x0": int(x0),
-                "bbox_x1": int(x1),
-                "bbox_y0": int(y0),
-                "bbox_y1": int(y1),
-            }
-
-            all_data.append(cell_info)
-
-    return pd.DataFrame(all_data)
-def contour_to_mask(contour, image_shape):
-    y_coords, x_coords = contour[:, 0], contour[:, 1]
-    rr, cc = polygon(y_coords, x_coords, shape=image_shape)
-    mask = np.zeros(image_shape, dtype=bool)
-    mask[rr, cc] = True
-    return mask
-def save_contours_overlay(images, tracked_df, out_path, cmap_name='tab20'):
-    n_frames, h, w = images.shape
-    particle_ids = tracked_df['cell_id'].unique()
-    
-    n = len(particle_ids)
-
-    cmap = colormaps[cmap_name]
-
-    # Sample n evenly spaced points in [0, 1)
-    vals = np.linspace(0, 1, num=n, endpoint=False)
-
-    color_map = {
-        pid: np.array(cmap(v)[:3])  # RGB in 0..1
-        for pid, v in zip(particle_ids, vals)
-    }
-    
-    
-    # cmap = colormaps[cmap_name]
-    # cmap = cmap.resampled(len(particle_ids))
-
-    # color_map = {pid: np.array(cmap(i)[:3]) for i, pid in enumerate(particle_ids)}
-
-    overlays = []
-    for frame_idx in range(n_frames):
-        img = images[frame_idx].astype(float)
-        img = (img - img.min()) / (img.max() - img.min() + 1e-8)
-        img_rgb = np.dstack([img, img, img])
-
-        regions = tracked_df[tracked_df['frame'] == frame_idx]
-        for _, region in regions.iterrows():
-            pid = region['cell_id']
-            color = color_map[pid]
-            coords = region['contour']
-
-            mask = np.zeros((h, w), dtype=bool)
-            mask[coords[:, 0], coords[:, 1]] = True
-            perimeter = find_boundaries(mask, mode="outer")
-
-            img_rgb[perimeter] = color
-
-        overlays.append((img_rgb * 255).astype(np.uint8))
-
-    imwrite(out_path, np.array(overlays), photometric='rgb')
-    print(f"Saved overlay TIFF to {out_path}")
-
-def segment_watershed2(mask_frame, min_distance=25, h=25.0, smooth_sigma=1.0):
-    dist = distance_transform_edt(mask_frame).astype(np.float32)
-
-    # Optional: smooth the distance map to remove tiny ripples from bumps
-    if smooth_sigma and smooth_sigma > 0:
-        dist = gaussian_filter(dist, smooth_sigma)
-
-    # Keep only “prominent” maxima
-    maxima = h_maxima(dist, h=h)          # boolean image
-    seed = label(maxima)                  # markers
-
-    markers = watershed(-dist, seed, mask=mask_frame)
-    return markers
-
-def segment_watershed_stack(mask,
-    min_distance=15):
-    if mask.ndim == 2:
-        mask = mask[None, ...]
-    T = mask.shape[0]
-    out = np.zeros_like(mask, dtype=np.int32)
-    for i in range(T):
-        out[i] = segment_watershed2(mask[i], min_distance)
-    return out
-def add_spot_counts_and_density(
-    linked_df,
-    markers,
-    spots_df,
-    count_col="n_spots",
-    density_col="spot_density",
-    area_col="area",
-):
-    """
-    Adds per-(frame,cell_id) spot counts and spot density.
-
-    linked_df must have: frame, label, cell_id, and area_col (area in pixels)
-    spots_df must have: t, x, y  (x=col, y=row)
-    markers: (T,H,W) int labels (0 background)
-    """
-
-    # Map (frame,label) -> cell_id
-    map_df = linked_df[["frame", "label", "cell_id"]].drop_duplicates()
-    key_to_cell = {(int(r.frame), int(r.label)): int(r.cell_id) for r in map_df.itertuples(index=False)}
-
-    T, H, W = markers.shape
-
-    s = spots_df.copy()
-    if "t" not in s.columns:
-        raise ValueError("spots_df must contain a 't' column (frame index).")
-
-    # integer coords
-    s["t_int"] = s["t"].astype(int)
-    s["x_int"] = np.rint(s["x"].to_numpy()).astype(int)
-    s["y_int"] = np.rint(s["y"].to_numpy()).astype(int)
-
-    # in-bounds
-    inb = (
-        (s["t_int"] >= 0) & (s["t_int"] < T) &
-        (s["x_int"] >= 0) & (s["x_int"] < W) &
-        (s["y_int"] >= 0) & (s["y_int"] < H)
-    )
-    s = s.loc[inb].copy()
-
-    # label lookup
-    s["label"] = markers[s["t_int"].to_numpy(), s["y_int"].to_numpy(), s["x_int"].to_numpy()].astype(int)
-    s = s[s["label"] > 0].copy()
-
-    # map to tracked cell_id
-    s["frame"] = s["t_int"]
-    s["cell_id"] = [key_to_cell.get((int(f), int(l)), -1) for f, l in zip(s["frame"], s["label"])]
-    s = s[s["cell_id"] >= 0].copy()
-
-    # counts per (frame, cell_id)
-    counts = (
-        s.groupby(["frame", "cell_id"])
-         .size()
-         .rename(count_col)
-         .reset_index()
-    )
-
-    # merge counts into linked_df
-    out = linked_df.merge(counts, on=["frame", "cell_id"], how="left")
-    out[count_col] = out[count_col].fillna(0).astype(int)
-
-    # density = count / area (area is pixels unless you convert)
-    out[density_col] = out[count_col] / out[area_col].replace(0, np.nan)
-    out[density_col] = out[density_col].fillna(0.0)
-
-    return out
-
-def labels_to_trackpy_features(label_stack, contour_mode="outer"):
-    """
-    label_stack: (T,H,W) labeled objects (0 background)
-
-    Returns a DataFrame with: frame, x, y, label (frame-local id), area, mass
-    """
-    if label_stack.ndim == 2:
-        label_stack = label_stack[None, ...]
-    rows = []
-    T = label_stack.shape[0]
-
-    for t in range(T):
-        lab = label_stack[t]
-
-        for rp in regionprops(lab):
-            y, x = rp.centroid  # row, col
-            y0, x0, y1, x1 = rp.bbox
-            perim = find_boundaries(lab == rp.label, mode=contour_mode)
-            coords = np.column_stack(np.nonzero(perim))  # (N,2)
-            perimeter = rp.perimeter
-            area = rp.area
-            circularity = (4.0 * np.pi * area / (perimeter ** 2)) if perimeter > 0 else np.nan
-            major = float(getattr(rp, "major_axis_length", np.nan))
-            minor = float(getattr(rp, "minor_axis_length", np.nan))
-            aspect_ratio = (major / minor) if (np.isfinite(major) and np.isfinite(minor) and minor > 0) else np.nan
-            ellipticity = (1.0 - (minor / major)) if (np.isfinite(major) and np.isfinite(minor) and major > 0) else np.nan
-
-            row = {
-                "frame": t,
-                "x": float(x),
-                "y": float(y),
-                "label": int(rp.label),     # label id within THIS frame
-                "perimeter": float(perimeter),
-                "area": float(area),
-                "circularity": float(circularity),
-                "eccentricity": float(getattr(rp, "eccentricity", np.nan)),
-                "major_axis_length": major,
-                "minor_axis_length": minor,
-                "aspect_ratio": float(aspect_ratio),
-                "ellipticity": float(ellipticity),
-                "contour": coords,
-                "bbox_x0": int(x0),
-                "bbox_x1": int(x1),
-                "bbox_y0": int(y0),
-                "bbox_y1": int(y1),
-            }
-
-            rows.append(row)
-    return pd.DataFrame(rows)
-
-def save_static_mask_overlay(
-    images,
-    mask2d,
-    out_path,
-    frames=None,           # supports negatives like -1
-    cmap_name="tab20",
-    thickness=2,           # outline thickness in pixels
-    connectivity=1,        # for connected-components labeling when mask is binary
-):
-    """
-    Overlay a *static* 2D mask outline onto selected frames of a video and save as RGB TIFF.
-
-    images: (T,H,W) grayscale
-    mask2d: (H,W) either:
-        - binary mask (0/1 or bool), OR
-        - labeled mask (0..N ints, 0 background), e.g. watershed output
-      If binary, it will be connected-component labeled so each object gets a different color.
-
-    frames: None=all, else iterable of indices (supports negative indices)
-    """
-
-    T, H, W = images.shape
-    if mask2d.shape != (H, W):
-        raise ValueError(f"mask2d shape {mask2d.shape} must match (H,W)=({H},{W})")
-
-    # --- Frame selection (supports negatives like Python) ---
-    if frames is None:
-        frames = np.arange(T, dtype=int)
-    else:
-        frames = np.array(list(frames), dtype=int)
-        frames = frames[(frames >= -T) & (frames < T)]
-        frames = frames % T
-        if frames.size == 0:
-            raise ValueError("No valid frame indices in `frames`.")
-
-    # --- Ensure we have a labeled mask (so we can color objects differently) ---
-    u = np.unique(mask2d)
-    is_binary = (u.size <= 2) and set(u.tolist()).issubset({0, 1, False, True})
-    if is_binary:
-        lab2d = label(mask2d.astype(bool), connectivity=connectivity)
-    else:
-        lab2d = mask2d.astype(int)
-
-    # --- Boundaries (INNER so boundary pixels belong to the object label) ---
-    bdry = find_boundaries(lab2d > 0, mode="inner")
-    if thickness and thickness > 1:
-        bdry = binary_dilation(bdry, footprint=disk(thickness))
-
-    # --- Colors per label ---
-    labels = np.unique(lab2d)
-    labels = labels[labels > 0]
-
-    cmap = colormaps[cmap_name]
-    vals = np.linspace(0, 1, num=max(len(labels), 1), endpoint=False)
-    color_map = {lab: np.array(cmap(v)[:3]) for lab, v in zip(labels, vals)}
-
-    # Precompute boundary coords + their label (static mask => compute once)
-    yy, xx = np.nonzero(bdry)
-    lbls = lab2d[yy, xx].astype(int)
-
-    overlays = []
-    for t in frames:
-        img = images[t].astype(float)
-        img = (img - img.min()) / (img.max() - img.min() + 1e-8)
-        img_rgb = np.dstack([img, img, img])
-
-        # Color boundary pixels by object label
-        for lab in labels:
-            sel = (lbls == lab)
-            if np.any(sel):
-                img_rgb[yy[sel], xx[sel]] = color_map[lab]
-
-        overlays.append((img_rgb * 255).astype(np.uint8))
-
-    imwrite(out_path, np.stack(overlays, axis=0), photometric="rgb")
-    print(f"Saved overlay TIFF to {out_path}  (frames: {len(frames)} of {T}, objects={len(labels)})")
 
 def group_cell_components_iterative(
     mask,
@@ -729,6 +284,7 @@ def assign_groups_to_territories(components, cell_territories):
         lut[component_id] = np.bincount(territories).argmax()
 
     return lut[components]
+
 def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250):
     
     b = phansalkar_threshold(image, radius=radius, k=k, p=p, q=q)
@@ -748,6 +304,7 @@ def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.
         )
 
     return frame_cells
+
 def make_segmentation_summary(image, max_cells, frame_cells, alpha=0.3):
     """RGB stack: raw image + transparent max-cell regions + frame outlines."""
 
@@ -783,6 +340,7 @@ def make_segmentation_summary(image, max_cells, frame_cells, alpha=0.3):
             summary[t, y, x] = color
 
     return summary
+
 def save_imagej_rois(label_image, output_folder):
     os.makedirs(output_folder, exist_ok=True)
 
@@ -806,6 +364,7 @@ def save_imagej_rois(label_image, output_folder):
         roi.name = f"cell_{cell_id}"
 
         roi.tofile(os.path.join(output_folder, f"cell_{cell_id}.roi"))
+
 def labels_to_cell_dataframe(label_stack, contour_mode="outer"):
     rows = []
 
