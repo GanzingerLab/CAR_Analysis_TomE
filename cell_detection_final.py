@@ -156,8 +156,7 @@ def seeds_last_frame(
     closing_radius=5,
     min_object_size=100,
     min_main_size=1000,
-    max_distance=50,
-):
+    max_distance=50,):
     """
     Segment cells in the last frame and generate one seed per grouped cell.
 
@@ -216,6 +215,7 @@ def seeds_last_frame(
         markers[y, x] = cell.label
 
     return last_cells, markers
+
 def find_ROIs_max(image,
     radius=100,
     k=0.01,
@@ -422,47 +422,18 @@ for path_1 in run_paths:
         os.path.join(output_folder, "rois.npz"),
         rois=mask.astype(np.uint8)
     )
-#%%
-id = 250
-fix, ax = plt.subplots(1,3)
-ax[0].imshow(image[id])
-ax[0].axis(False)
-ax[1].imshow(max_mask)
-ax[1].axis(False)
-ax[2].imshow(mask[id])
-ax[2].axis(False)
-
-#%%
-# #save video to_check
-# summary = make_segmentation_summary(image, max_mask, mask, alpha=0.25)
-# import tifffile
-# tifffile.imwrite(
-#     os.path.join(path_1,"cell_detection_overlay.tif"),
-#     summary,
-#     photometric="rgb"
-# )
-#save individual rois
-save_imagej_rois(max_mask, path_1)
-
-#save tracked individual frames
-linked_df = labels_to_cell_dataframe(mask)
-output_folder = os.path.join(path_1, "cell_detection")
-os.makedirs(output_folder, exist_ok=True)
-
-out = os.path.join(output_folder, "linked_rois.hdf")
-linked_df.to_hdf(out, key="df", mode="w", complevel=9, complib="blosc")
-frame_cells_save = mask.astype(np.uint8)
-np.save(os.path.join(output_folder, "rois.npy"), frame_cells_save)
-np.savez_compressed(
-    os.path.join(output_folder, "rois.npz"),
-    rois=mask.astype(np.uint8)
-)
-#%%
+#%% Example of how to load the saved data and visualize it
+output_folder = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00001\cell_detection"
 data = np.load(os.path.join(output_folder, "rois.npz"))
 frame_cells_reloaded = data["rois"]
+path_1 = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00001"
+image_path_488 = os.path.join(path_1,"Pat01_488nm.tif")
+image = np.array(load_movie(image_path_488)[0])
 
-print(np.array_equal(frame_cells_reloaded, mask))
-plt.imshow(frame_cells_reloaded[134])
+id = 200
+
+plt.imshow(image[id])
+plt.imshow(frame_cells_reloaded[id], alpha = 0.2)
 
 #%%LEGACY
 def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=100, min_main_size=700, max_distance=50):
