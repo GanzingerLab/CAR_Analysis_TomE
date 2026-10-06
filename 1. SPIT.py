@@ -85,6 +85,7 @@ class LinkSettings:
         self.fil_len = 20 #filter the length of the tracks. Tracks shorter than this ammount of frames will be filtered
         self.fil_diff = 0.0002 #Filter for immobile particles. Tracks with a diffusion coefficient smaller than this number will be filtered
         self.tracker = 'trackpy' #Tracker algorithm to use: trackpy or swift. After talking with Chris, swift is very complicated and the focus of the developers is not 
+        self.save_CSV = False 
         # really tracking, but diffusion rates. So, swift is not implemented, and I am not sure if it will. 
         self.memory = 1 #max number of frames from which a particle can disappear 
         self.search = 15#max search range for trackpy linking in px 
@@ -125,9 +126,9 @@ if __name__ == "__main__":
 
 if __name__ == "__main__":
     test4 = SPIT_Dataset(r'D:\Data\Tom e', settings)
-    test4.localize()
-    test4.roi()
-    test4.link()
+    # test4.localize()
+    # test4.roi()
+    # test4.link()
     test4.coloc_tracks()
 #%%
 if __name__ == "__main__":
