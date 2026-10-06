@@ -422,6 +422,14 @@ for path_1 in run_paths:
         os.path.join(output_folder, "rois.npz"),
         rois=mask.astype(np.uint8)
     )
+
+    # summary = make_segmentation_summary(image, max_mask, mask)
+    # import tifffile
+    # tifffile.imwrite(
+    #     os.path.join(path_1,"cell_detection_overlay.tif"),
+    #     summary,
+    #     photometric="rgb"
+    # )
 #%% Example of how to load the saved data and visualize it
 output_folder = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00001\cell_detection"
 data = np.load(os.path.join(output_folder, "rois.npz"))
