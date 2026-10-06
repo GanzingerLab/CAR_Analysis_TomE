@@ -361,7 +361,7 @@ def save_imagej_rois(label_image, output_folder):
         points = np.column_stack((contour[:, 1], contour[:, 0]))
 
         roi = ImagejRoi.frompoints(points)
-        roi.name = f"cell_{cell_id}"
+        roi.name = f"roi{cell_id}"
 
         roi.tofile(os.path.join(output_folder, f"cell_{cell_id}.roi"))
 
