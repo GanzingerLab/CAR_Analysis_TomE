@@ -20,6 +20,9 @@ from skimage.morphology import (
 from skimage.segmentation import expand_labels, find_boundaries, watershed
 from tqdm import tqdm
 from roifile import ImagejRoi
+
+from joblib import Parallel, delayed
+import tifffile
 #%%
 def phansalkar_threshold(image_stack, radius=15, k=0.25, p=2.0, q=10.0):
     """
@@ -63,6 +66,29 @@ def phansalkar_threshold(image_stack, radius=15, k=0.25, p=2.0, q=10.0):
         return binary_stack
     else:
         raise ValueError("Input must be 2D or 3D numpy array")
+
+def phansalkar_threshold_parallel(image_stack, radius=15, k=0.25, p=2.0, q=10.0, n_jobs=-1):
+    """Parallel Phansalkar thresholding with identical calculations."""
+    window_size = radius * 2 + 1
+
+    def threshold_single(image):
+        image = image / np.max(image) if np.max(image) > 0 else image
+        mean = cv2.blur(image, (window_size, window_size))
+        mean_sq = cv2.blur(image**2, (window_size, window_size))
+        std = np.sqrt(mean_sq - mean**2)
+        threshold = mean * (1 + p * np.exp(-q * mean) + k * ((std / 0.5) - 1))
+        return image > threshold
+
+    if image_stack.ndim == 2:
+        return threshold_single(image_stack)
+
+    if image_stack.ndim == 3:
+        return np.stack(Parallel(n_jobs=n_jobs, prefer="threads")(
+            delayed(threshold_single)(frame) for frame in image_stack
+        ))
+
+    raise ValueError("Input must be 2D or 3D numpy array")
+
 
 def remove_small_objects_per_frame(stack, min_size=100, connectivity=1):
     if stack.ndim == 2:
@@ -285,60 +311,72 @@ def assign_groups_to_territories(components, cell_territories):
 
     return lut[components]
 
-def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250):
-    
-    b = phansalkar_threshold(image, radius=radius, k=k, p=p, q=q)
+def clean_frame_mask(frame, dilation_footprint, erosion_footprint):
+    frame = binary_dilation(frame, footprint=dilation_footprint)
+    return binary_erosion(frame, footprint=erosion_footprint)
+
+def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250, n_jobs=-1):
+    b = phansalkar_threshold_parallel(image, radius=radius, k=k, p=p, q=q)
     b = remove_small_objects_per_frame(b, min_size=min_object_size)
-    b_closed = np.zeros_like(b, dtype=bool)
-    for i in range(b.shape[0]):
-        b_closed[i] = binary_dilation(b[i], footprint=disk(closing_radius))
-        b_closed[i] = binary_erosion(b_closed[i], footprint=disk(closing_radius-2))
+
+    dilation_footprint = disk(closing_radius)
+    erosion_footprint = disk(closing_radius - 2)
+
+    b_closed = np.stack(Parallel(n_jobs=n_jobs, prefer="threads")(
+        delayed(clean_frame_mask)(frame, dilation_footprint, erosion_footprint) for frame in b
+    ))
 
     cell_territories = expand_labels(max_cells_split, distance=5)
+
     frame_cells = np.zeros_like(b, dtype=int)
     for i in tqdm(range(b_closed.shape[0])):
         components = label(b_closed[i])
-        frame_cells[i] = assign_groups_to_territories(
-            components,
-            cell_territories
-        )
+        frame_cells[i] = assign_groups_to_territories(components, cell_territories)
 
     return frame_cells
 
-def make_segmentation_summary(image, max_cells, frame_cells, alpha=0.3):
-    """RGB stack: raw image + transparent max-cell regions + frame outlines."""
+def process_frame_boundary(t, frame, colors):
+    if not np.any(frame): return t, None, None
+    boundary = find_boundaries(frame, mode="inner")
+    if not np.any(boundary): return t, None, None
+    return t, boundary, colors[frame[boundary]]
 
-    img = image.astype(float)
-    img = (img - img.min()) / (img.max() - img.min() + 1e-8)
-    summary = np.repeat((img[..., None] * 255).astype(np.uint8), 3, axis=-1)
-
+def make_segmentation_summary(image, max_cells, frame_cells, alpha=0.3, n_jobs=-1):
+    """RGB overlay using static territory colours and threaded per-frame boundaries."""
+    
+    if image.shape != frame_cells.shape or image.shape[1:] != max_cells.shape:
+        raise ValueError("Image, max projection and frame-cell labels must have matching dimensions")
+    
+    img_min, img_max = image.min(), image.max()
+    scale = 255.0 / ((img_max - img_min) if img_max != img_min else 1.0)
+    summary = np.empty((*image.shape, 3), dtype=np.uint8)
+    img_uint8 = np.clip((image - img_min) * scale, 0, 255).astype(np.uint8)
+    summary[..., 0] = img_uint8
+    summary[..., 1] = img_uint8
+    summary[..., 2] = img_uint8
+    del img_uint8
+    
+    max_label = int(max(max_cells.max(), frame_cells.max()))
     cmap = plt.get_cmap("tab20")
+    colors = np.zeros((max_label + 1, 3), dtype=np.uint8)
+    for label_id in range(1, max_label + 1):
+        colors[label_id] = (np.array(cmap((label_id - 1) % 20)[:3]) * 255).astype(np.uint8)
 
-    # Transparent max-projection segmentation
-    for rp in regionprops(max_cells):
-        mask = max_cells == rp.label
-        color = (np.array(cmap((rp.label - 1) % 20)[:3]) * 255).astype(np.uint8)
+    
+    max_mask = max_cells > 0
+    if np.any(max_mask):
+        inv_alpha_q8 = int(round((1.0 - alpha) * 256))
+        alpha_q8 = int(round(alpha * 256))
+        max_rgb_flat = colors[max_cells[max_mask]]
+        summary[:, max_mask] = ((summary[:, max_mask].astype(np.uint16) * inv_alpha_q8 +
+                                 max_rgb_flat.astype(np.uint16) * alpha_q8) >> 8).astype(np.uint8)
 
-        for t in range(summary.shape[0]):
-            summary[t, mask] = (
-                (1 - alpha) * summary[t, mask] +
-                alpha * color
-            ).astype(np.uint8)
-
-    # Per-frame segmentation outlines
-    for t in range(frame_cells.shape[0]):
-        for rp in regionprops(frame_cells[t]):
-            y0, x0, y1, x1 = rp.bbox
-            crop = frame_cells[t, y0:y1, x0:x1] == rp.label
-            boundary = find_boundaries(crop, mode="outer")
-
-            y, x = np.nonzero(boundary)
-            y += y0
-            x += x0
-
-            color = (np.array(cmap((rp.label - 1) % 20)[:3]) * 255).astype(np.uint8)
-            summary[t, y, x] = color
-
+    
+    results = Parallel(n_jobs=n_jobs, prefer="threads", batch_size=32)(
+        delayed(process_frame_boundary)(t, frame_cells[t], colors) for t in range(frame_cells.shape[0])
+    )
+    for t, boundary, boundary_colors in results:
+        if boundary is not None: summary[t][boundary] = boundary_colors
     return summary
 
 def save_imagej_rois(label_image, output_folder):
@@ -365,71 +403,54 @@ def save_imagej_rois(label_image, output_folder):
 
         roi.tofile(os.path.join(output_folder, f"cell_{cell_id}.roi"))
 
-def labels_to_cell_dataframe(label_stack, contour_mode="outer"):
+def labels_to_cell_dataframe(label_stack):
     rows = []
 
-    for frame in range(label_stack.shape[0]):
-        lab = label_stack[frame]
-
-        for rp in regionprops(lab):
+    for frame in tqdm(range(label_stack.shape[0]), desc="Extracting cell features"):
+        for rp in regionprops(label_stack[frame]):
             y, x = rp.centroid
             y0, x0, y1, x1 = rp.bbox
 
-            # Only calculate boundary inside this cell's bbox
-            crop = lab[y0:y1, x0:x1] == rp.label
-            perimeter = find_boundaries(crop, mode=contour_mode)
-
-            coords = np.column_stack(np.nonzero(perimeter))
-            coords[:, 0] += y0
-            coords[:, 1] += x0
-
             rows.append({
-                "frame": frame,
-                "x": float(x),
-                "y": float(y),
-                "label": int(rp.label),
+                "frame": frame, "x": float(x), "y": float(y),
+                "label": int(rp.label), "cell_id": int(rp.label),
                 "area": float(rp.area),
-                "contour": coords,
-                "bbox_x0": int(x0),
-                "bbox_x1": int(x1),
-                "bbox_y0": int(y0),
-                "bbox_y1": int(y1),
-                "cell_id": int(rp.label)
+                "bbox_x0": int(x0), "bbox_x1": int(x1),
+                "bbox_y0": int(y0), "bbox_y1": int(y1)
             })
 
     return pd.DataFrame(rows)
-#%%
-path = r"D:\Data\Tom e\output" #set folder to scan for data (Run folders)
 
+#%%
+path = r"D:\Data\Tom e\output"
 run_paths = find_run_folders(path)
+
 for path_1 in run_paths:
-    image_path_488 = os.path.join(path_1,"Pat01_488nm.tif")
+    print(f"\n{'='*60}\nProcessing: {path_1}")
+
+    image_path_488 = os.path.join(path_1, "Pat01_488nm.tif")
     image = np.array(load_movie(image_path_488)[0])
+
     max_mask = find_ROIs_max(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250, min_main_size=500, max_distance=50)
+
     mask = find_ROIs_per_frame(image, max_mask, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250)
+
     save_imagej_rois(max_mask, path_1)
 
-    #save tracked individual frames
     linked_df = labels_to_cell_dataframe(mask)
+
     output_folder = os.path.join(path_1, "cell_detection")
     os.makedirs(output_folder, exist_ok=True)
 
-    out = os.path.join(output_folder, "linked_rois.hdf")
-    linked_df.to_hdf(out, key="df", mode="w", complevel=9, complib="blosc")
+    linked_df.to_hdf(os.path.join(output_folder, "linked_rois.hdf"), key="df", mode="w", complevel=9, complib="blosc")
+
     frame_cells_save = mask.astype(np.uint8)
     np.save(os.path.join(output_folder, "rois.npy"), frame_cells_save)
-    np.savez_compressed(
-        os.path.join(output_folder, "rois.npz"),
-        rois=mask.astype(np.uint8)
-    )
+    np.savez_compressed(os.path.join(output_folder, "rois.npz"), rois=frame_cells_save)
 
-    # summary = make_segmentation_summary(image, max_mask, mask)
-    # import tifffile
-    # tifffile.imwrite(
-    #     os.path.join(path_1,"cell_detection_overlay.tif"),
-    #     summary,
-    #     photometric="rgb"
-    # )
+    summary = make_segmentation_summary(image, max_mask, mask)
+
+    tifffile.imwrite(os.path.join(output_folder, "overlay_cells.tiff"), summary, photometric="rgb", compression="zlib", compressionargs={"level": 1})
 #%% Example of how to load the saved data and visualize it
 output_folder = r"D:\Data\Tom e\output\13082026_CAR1CAR2_Low\CAR2\Run00001\cell_detection"
 data = np.load(os.path.join(output_folder, "rois.npz"))
