@@ -14,14 +14,13 @@ from segmentation import (
     make_segmentation_summary,
     save_imagej_rois,
 )
+from tqdm import tqdm
 FOLDER = r"D:\Data\Tom e\output"
 #%%
 
 run_paths = find_run_folders(FOLDER)
 
-for path_1 in run_paths[0:2]:
-    print(f"\n{'='*60}\nProcessing: {path_1}")
-
+for path_1 in tqdm(run_paths):
     image_path_488 = os.path.join(path_1, "Pat01_488nm.tif")
     image = np.array(load_movie(image_path_488)[0])
 
