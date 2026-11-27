@@ -116,7 +116,7 @@ class ColocLocsSettings:
         
 settings = settings.Settings(RegistrationSettings, LocalizationSettings, LinkSettings, ColocTracksSettings, ColocLocsSettings)
 #%% STEP1: Affine_correct the images
-if __name__ == "__main__":
+if __name__ == "__main__": 
     test4 = SPIT_Dataset(r'D:\Data\Tom e', settings)
     test4.affine_transform()
     
@@ -126,11 +126,7 @@ if __name__ == "__main__":
 
 if __name__ == "__main__":
     test4 = SPIT_Dataset(r'D:\Data\Tom e', settings)
-    # test4.localize()
-    # test4.roi()
-    # test4.link()
+    test4.localize()
+    test4.roi()
+    test4.link()
     test4.coloc_tracks()
-#%%
-if __name__ == "__main__":
-    test5 = SPIT_Run(r"D:\Data\Tom e\11082026_CAR1CAR2_High\CAR2\Run00002", settings, r"D:\Data\Tom e")
-    test5.localize()

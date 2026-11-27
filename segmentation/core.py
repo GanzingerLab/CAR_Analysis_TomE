@@ -2,9 +2,9 @@ import numpy as np
 
 from joblib import Parallel, delayed
 from scipy.ndimage import distance_transform_edt
-from skimage.measure import label, regionprops
+from skimage.measure import label, regionprops, perimeter_crofton
 from skimage.morphology import binary_dilation, binary_erosion, disk, remove_small_objects
-from skimage.segmentation import expand_labels, watershed
+from skimage.segmentation import expand_labels, watershed, relabel_sequential, find_boundaries
 from tqdm import tqdm
 
 from .thresholding import phansalkar_threshold, phansalkar_threshold_parallel, remove_small_objects_per_frame
@@ -69,7 +69,7 @@ def find_ROIs_max(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, mi
     b_max = phansalkar_threshold(max_image, radius=radius, k=k, p=p, q=q)
     b_closed = binary_dilation(b_max, footprint=disk(closing_radius))
     b_closed = binary_erosion(b_closed, footprint=disk(closing_radius - 2))
-    b_closed = remove_small_objects_per_frame(b_closed, min_size=100)
+    b_closed = remove_small_objects_per_frame(b_closed, min_size=min_object_size)
     max_cells = group_cell_components_iterative(b_closed, min_main_size=min_main_size, max_distance=max_distance)
     _, markers = seeds_last_frame(image, radius=radius, k=k, p=p, q=q, closing_radius=closing_radius, min_object_size=min_object_size, min_main_size=min_main_size, max_distance=max_distance)
 
@@ -86,7 +86,43 @@ def find_ROIs_max(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, mi
         markers_in_max[y, x] = cell_id
 
     distance = distance_transform_edt(max_cells)
-    return watershed(-distance, markers=markers_in_max, mask=max_cells)
+    labels = watershed(-distance, markers=markers_in_max, mask=max_cells)
+
+    MAX_AREA_FRACTION = 0.10
+    MAX_EDGE_FRACTION = 0.2
+    MIN_EDGE_PIXELS = 10
+
+    # Remove small, narrow, elongated, excessively large, or edge-touching masks
+    for region in regionprops(labels):
+        min_row, min_col, max_row, max_col = region.bbox
+        height = max_row - min_row
+        width = max_col - min_col
+        aspect_ratio = max(height, width) / max(1, min(height, width))
+        area_fraction = region.area / labels.size
+
+        cell_mask = labels == region.label
+        boundary = find_boundaries(cell_mask, mode="inner")
+        perimeter = np.count_nonzero(boundary)
+
+        edge_contact = (
+            np.count_nonzero(cell_mask[0, :]) +
+            np.count_nonzero(cell_mask[-1, :]) +
+            np.count_nonzero(cell_mask[1:-1, 0]) +
+            np.count_nonzero(cell_mask[1:-1, -1])
+        )
+
+        edge_fraction = edge_contact / perimeter if perimeter > 0 else 0
+        bad_edge = edge_contact >= MIN_EDGE_PIXELS and edge_fraction > MAX_EDGE_FRACTION
+        if (region.area < min_main_size or
+            area_fraction > MAX_AREA_FRACTION or
+            height < 20 or width < 20 or
+            (region.eccentricity > 0.98 and aspect_ratio > 5) or
+            bad_edge):
+            labels[labels == region.label] = 0
+
+    labels, _, _ = relabel_sequential(labels)
+
+    return labels
 
 
 def assign_groups_to_territories(components, cell_territories):
@@ -125,3 +161,29 @@ def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.
         frame_cells[i] = assign_groups_to_territories(components, cell_territories)
 
     return frame_cells
+
+
+def filter_dynamic_masks_overlap(frame_cells, max_cells, expansion=15, min_overlap=0.5):
+    cell_territories = expand_labels(max_cells, distance=expansion)
+    filtered = np.zeros_like(frame_cells)
+
+    for frame in tqdm(range(len(frame_cells)), desc="Filtering dynamic masks"):
+        for cell_id in np.unique(frame_cells[frame]):
+            if cell_id == 0:
+                continue
+
+            dynamic_mask = (frame_cells[frame] == cell_id) & (cell_territories == cell_id)
+            static_mask = max_cells == cell_id
+            components = label(dynamic_mask)
+
+            if not components.any():
+                continue
+
+            sizes = np.bincount(components.ravel())
+            overlaps = np.bincount(components.ravel(), weights=static_mask.ravel())
+            valid = np.where((sizes > 0) & (overlaps / np.maximum(sizes, 1) >= min_overlap))[0]
+            valid = valid[valid != 0]
+
+            filtered[frame][np.isin(components, valid)] = cell_id
+
+    return filtered

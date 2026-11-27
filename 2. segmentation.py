@@ -13,6 +13,7 @@ from segmentation import (
     labels_to_cell_dataframe,
     make_segmentation_summary,
     save_imagej_rois,
+    filter_dynamic_masks_overlap,
 )
 from tqdm import tqdm
 FOLDER = r"D:\Data\Tom e\output"
@@ -26,6 +27,8 @@ for path_1 in tqdm(run_paths):
 
     max_mask = find_ROIs_max(image, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250, min_main_size=500, max_distance=50)
     mask = find_ROIs_per_frame(image, max_mask, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250)
+    # Restrict to expanded static territories and filter by overlap
+    mask = filter_dynamic_masks_overlap(mask, max_mask, expansion=15, min_overlap=0.5)
 
     save_imagej_rois(max_mask, path_1)
     linked_df = labels_to_cell_dataframe(mask)
