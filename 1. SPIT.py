@@ -5,7 +5,7 @@ from spit.SPIT import SPIT_Run, SPIT_Dataset, localize_tiff_run, localize_tiff_d
 
 class RegistrationSettings:
     def __init__(self):
-        self.registration_folder = r'C:\Users\castrolinares\Data analysis\SPIT_G\Raquel_6Feb2024\regis' #Folder containing the H-matrices and crop coordinates needed for the alignment of the channels
+        self.registration_folder = r'C:\Users\castrolinares\Data analysis\SPIT_G\SPIT_git\SPIT\spit\paramfiles' #Folder containing the H-matrices and crop coordinates needed for the alignment of the channels
         self.verticalROI = [0, 1100] #Specify the heigth of the channels that you want to use. I am pretty sure that if we set it larger, it still does it correctly. 
         self.to_keep = [0, None] #number of frames to procees. 
         #[0, None] means all frames, if you want to change it, set the specific number ([0:200] would be the first 200 frames 
@@ -51,7 +51,7 @@ class LocalizationSettings:
     def __init__(self):
         self.box = 7 #same as in picasso localize
         self.gradient405 = 200 #same as in picasso localize
-        self.gradient488 = 1500 #same as in picasso localize
+        self.gradient488 = 1000 #same as in picasso localize
         self.gradient561 = 200 #same as in picasso localize
         self.gradient638 = 1500 #same as in picasso localize
         
@@ -70,7 +70,7 @@ class LocalizationSettings:
             'qe': 0.9  #In Picasso qe (quantum efficiency) is not used anymore. It is left for bacward compatibility. 
         }
         
-        self.skip = 'cell_detection_overlay'
+        self.skip = ''
         self.suffix = '' #sufix for the name of the file, if necessary.
         self.transform = False #Do non-affine corrections of the localized spots if you have multiple channels.
         self.plot = True 

@@ -144,7 +144,7 @@ def clean_frame_mask(frame, dilation_footprint, erosion_footprint):
 
 
 def find_ROIs_per_frame(image, max_cells_split, radius=100, k=0.01, p=1.5, q=20.0, closing_radius=5, min_object_size=250, n_jobs=-1):
-    b = phansalkar_threshold_parallel(image, radius=radius, k=k, p=p, q=q)
+    b = phansalkar_threshold_parallel(image, radius=radius, k=k, p=p, q=q, n_jobs = n_jobs)
     b = remove_small_objects_per_frame(b, min_size=min_object_size)
     dilation_footprint = disk(closing_radius)
     erosion_footprint = disk(closing_radius - 2)
